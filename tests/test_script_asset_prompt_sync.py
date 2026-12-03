@@ -122,3 +122,10 @@ def test_scattered_shared_rule_markers_in_both_prompts():
         assert not missing, (
             "%s is missing shared SYNC PAIR rule marker(s): %s" % (path, missing)
         )
+
+
+def test_scene_boundary_and_generated_voice_guidance_stays_in_sync():
+    node, docs = (_read(path).splitlines() for path in (NODE_PROMPT, DOCS_PROMPT))
+    for prefix in ("A genuine change of location", "For generated audio"):
+        assert next(line for line in node if line.startswith(prefix)) == next(
+            line for line in docs if line.startswith(prefix))

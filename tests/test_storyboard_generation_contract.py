@@ -68,7 +68,8 @@ def test_internal_camera_cut_gets_fixed_state_carry_over(mods):
     carry = prompt[prompt.index("Cut continuity:"):]
     assert carry.startswith("Cut continuity: ")
     assert "continue exactly as the action has reached them" in carry
-    assert "positions, held props, and the scene carry over unchanged, and only the framing changes." in carry
+    assert "only the framing changes." in carry
+    assert "held props" not in carry
     # the carry-over sits between the cut line and the event it precedes
     assert prompt.index("[Shot 2]") < prompt.index("Cut continuity:")
     assert prompt.index("Cut continuity:") < prompt.index(raw["execution"]["directions"]["event_008"])
@@ -260,8 +261,8 @@ def test_h3_execution_contains_chinese_only_inside_dialogue_tags(mods):
     outside = re.sub(r"<d>.*?</d>", "", prompt, flags=re.S)
     assert re.search(r"[\u3400-\u9fff]", outside) is None
     assert "single red apple" in prompt
-    assert "stated quantity" in prompt
-    assert "incidental reference props with their initial holder" in prompt
+    assert "stated quantity" not in prompt
+    assert "incidental reference props with their initial holder" not in prompt
 
 
 def test_english_execution_cannot_omit_or_add_action_ids(mods):

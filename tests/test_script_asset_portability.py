@@ -1,13 +1,80 @@
 """Portable script cast/environment defaults resolve per connected socket."""
 import copy
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 import pytest
 from .test_pov_offscreen import mods, _char
 from .test_h3_storyboard_generator import sb
 from .test_storyboard_generation_contract import apple, _scene
 from mie_prompt.prompts import prompt_path
+
+
+def external_cli(name, *args):
+    root = Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [sys.executable, str(root / "scripts" / name), *map(str, args)],
+        capture_output=True, encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+
+
+def write_external_asset(path, asset):
+    path.write_text(json.dumps(asset, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_external_cli_rejects_handover_invented_in_the_execution(tmp_path):
+    asset = apple()
+    asset["execution"]["directions"]["event_004"] = "Character 2 hands Character 1 a wooden token."
+    source = write_external_asset(tmp_path / "invalid.json", asset)
+    validate = external_cli("validate_storyboard_asset.py", source)
+    assert validate.returncode == 2
+    assert "execution.directions.event_004" in validate.stderr
+    imported = external_cli("import_storyboard_assets.py", source, "--library", tmp_path / "library")
+    assert imported.returncode == 1
+    assert "execution.directions.event_004" in imported.stderr
+
+
+def test_import_preserves_existing_assets_in_a_multi_asset_library(tmp_path):
+    library = tmp_path / "library"
+    for name in ("sampleOne", "sampleTwo"):
+        asset = dict(apple(), name=name)
+        source = write_external_asset(tmp_path / (name + ".json"), asset)
+        result = external_cli("import_storyboard_assets.py", source, "--library", library)
+        assert result.returncode == 0, result.stderr
+    target = library / "storyboards" / "sampleOne" / "storyboard.json"
+    before = target.read_bytes()
+    modified = dict(apple(), name="SAMPLEONE", constraints="must not replace")
+    replacement = write_external_asset(tmp_path / "replace.json", modified)
+    result = external_cli("import_storyboard_assets.py", replacement, "--library", library)
+    assert result.returncode == 0, result.stderr
+    assert "skip (exists)" in result.stdout
+    assert target.read_bytes() == before
+
+
+def test_external_validation_checks_the_original_locked_events(tmp_path):
+    asset = apple()
+    request = {
+        "mode": "script",
+        "asset_header": {"name": asset["name"]},
+        "locked_events": [event for shot in asset["shots"] for event in shot["events"]],
+        "required_shot_count": len(asset["shots"]),
+    }
+    locked = write_external_asset(tmp_path / "request.json", request)
+    unchanged = write_external_asset(tmp_path / "valid.json", asset)
+    checked = external_cli("validate_storyboard_asset.py", unchanged, "--locked-input", locked)
+    assert checked.returncode == 0, checked.stderr
+    changed = copy.deepcopy(asset)
+    changed["source_script"] = changed["source_script"].replace("吃苹果吗？", "想吃苹果吗？")
+    changed["shots"][0]["events"][1]["text"] = "想吃苹果吗？"
+    divergent = write_external_asset(tmp_path / "divergent.json", changed)
+    checked = external_cli("validate_storyboard_asset.py", divergent, "--locked-input", locked)
+    assert checked.returncode == 2
+    assert "locked_events" in checked.stderr
 
 def designed():
     raw = apple()

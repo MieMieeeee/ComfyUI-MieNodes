@@ -21,7 +21,7 @@
 - 场景接入时，以场景资产的环境和光线为准；未接入时使用 `scene` / `light`；空缺由模型补全。
 - 默认外观只写 `character_designs`，英文副本放 `execution.character_designs`（键必须一致，只能引用出镜角色）。环境只写 `scene`，光照只写 `light` / `light_text`。
 - `setting`、`execution.visible_state` 和动作执行说明只写表演、站位及剧情必需物件，不重复默认外观、陈设与照明。
-- `audio_mode=reference` 仍要求每个角色有声音参考；`generated` 不使用参考音频。
+- `audio_mode=generated` 由 H3 生成声音。绑定的角色资产提供了 `voice` 时，以该音色描述为准；其余角色使用剧本设定。要用录音作为音色条件，选 `reference`，每个角色都需要声音样本。
 
 例：`"character_designs": {"character_1": "穿红外套的猫"}`；英文副本 `"character_designs": {"character_1": "A cat wearing a red coat."}` 放在 execution 内。接入 character_1 后该默认描述不会进入提示词。
 
@@ -34,20 +34,23 @@
 
 **完整系统指令**（交给 LLM 当 system prompt）：
 [`docs/script_asset_system_prompt.txt`](script_asset_system_prompt.txt)
-（节点内置版：`nodes/llm/prompts/h3_storyboard/system_asset.txt`；两者是同一契约的两种写法，
-共享规则必须同改——见该目录的 UPSTREAM.md "SYNC PAIR" 一节。）
+（节点版随 `comfyui-mie-prompt` 分发，路径为 `mie_prompt/prompts/h3_storyboard/system_asset.txt`。两份指令的共享规则应同步更新。）
 
 它已经写清了：字段结构、角色编号、事件语法、时长分配、execution 的写法，
 以及一批**实跑验证过的渲染规矩**（下面第 4 节是摘要）。
 
-**给 agent 的最短指令模板**：
+**允许改编的最短指令模板**：
 
 ```text
 用 docs/script_asset_system_prompt.txt 的契约，把下面这段戏写成一个 version=2 剧本资产 JSON。
 只输出一个 JSON 对象，不要解释。
 
-<你的故事，逐行事件>
+<故事素材和允许改编的范围>
 ```
+
+**保留已确认台词和动作**时，正式输入用 JSON 封装。传 `mode: "script"`，在 `asset_header` 放已确认的角色、场景、时长、配音模式和 `source_script` 等字段。调用方用 `mie_craft.script.contract.parse_script(source_script, roles, language)` 生成 `locked_events`，需要固定分镜数时再传 `required_shot_count`。Agent 负责分镜及英文执行描述。保存原请求 JSON，校验时加 `--locked-input 原请求.json`，用于核对源稿字段、事件和分镜数。校验通过后会报告 `locked_input_checked: true`。
+
+多地点故事先按地点和连续表演拆开，再为每幕单独发起一次创作请求。每个请求返回一份 v2 JSON，并明确本幕的角色、首帧站位和具体地点。观察到的素材事实与创作建议分别给出。导入与编译时保持幕次顺序。独立换场可以逐幕生成后直接剪接；`continuation_overlap_frames=0` 只影响资产的时长分配，运行时是否接上一幕画面由工作流决定。
 
 **事件行格式**（一行一个事件，这是 LLM 与契约之间的唯一接口）：
 
@@ -67,7 +70,13 @@ python scripts/validate_storyboard_asset.py 你的剧本.json
 
 它会检查：角色编号连续、事件逐字复现、可见性（谁在什么时候在场）、时长可行、
 execution 的英文与正向措辞、**渲染风险预警**（时长贴地、慢速语速塞满、单人续生成片段等）。
-有 warning 就按提示改，别直接上线。
+校验错误需要修复后重验。渲染风险警告留给逐幕验收，按它是否影响台词、动作或用户的交付要求决定是否返修。
+
+外部 agent 的交付分三步：
+
+1. 用系统指令生成单幕 JSON，由调用方运行上面的校验脚本。应看到 `valid: true`，新版 Craft 还会报告 `execution_grounding_checked: true`。新增道具交接报错时修订英文执行描述，已确认事件保持原样。
+2. 导入时明确指定资产库，使用 `python scripts/import_storyboard_assets.py <资产文件或目录> --library <资产库>`。同名默认跳过。用户选择哪些已有角色参考要绑定，留空的角色按剧本外观设定生成。
+3. 从工作台读回并编译计划。检查本幕人物和地点、开场画面、台词顺序和结尾动作。校验脚本确认资产合法，是否符合演出要求以生成后的逐幕验收为准。
 
 ---
 
@@ -124,9 +133,7 @@ execution 的英文与正向措辞、**渲染风险预警**（时长贴地、慢
 
 ### 2.4 参考音（可选但推荐）
 
-`audio/01.wav` 用来给 H3 做**音色条件**。有它就用 `audio_mode: "reference"`
-（最多 3 个角色，每个角色都要有 voice + 已接音频）；没有就保持 `generated`，
-H3 自己生成声音。**注意**：`generated` 模式下插件会**丢弃所有参考音**，不是"备用"。
+`audio/01.wav` 可作为 H3 的录音音色条件。要求使用录音音色，并且本剧本的每个角色都有已绑定的声音样本时，才选择 `audio_mode: "reference"`（最多 3 个角色）。其他情况保持 `generated`。绑定资产里的 `voice` 仍会作为文字音色提示，音轨由 H3 生成。
 
 ### 2.5 怎么建
 
