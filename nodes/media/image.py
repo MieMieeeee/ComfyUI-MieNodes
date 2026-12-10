@@ -4,6 +4,8 @@ import torch
 import folder_paths
 import os
 import re
+from decimal import Decimal
+from math import isqrt
 from pathlib import Path
 try:
     from _mienodes_internal.core.utils import mie_log
@@ -11,6 +13,103 @@ except ImportError:
     from ...core.utils import mie_log
 
 MY_CATEGORY = "🐑 MieNodes/🐑 Image Operator"
+
+
+class ResizeImageByPixels:
+    DESCRIPTION = "Resize an image batch to fit a per-image megapixel limit and align both dimensions."
+    PIXELS_PER_MEGAPIXEL = 1_000_000
+    RETURN_TYPES = ("IMAGE", "INT", "INT")
+    RETURN_NAMES = ("image", "width", "height")
+    FUNCTION = "resize"
+    CATEGORY = MY_CATEGORY
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "max_megapixels": ("FLOAT", {
+                    "default": 1.0,
+                    "min": 0.0,
+                    "step": 0.01,
+                    "tooltip": "Maximum megapixels per image. 1 MP = 1,000,000 pixels. Use 0 to disable the limit.",
+                }),
+                "multiple": ("INT", {
+                    "default": 64,
+                    "min": 1,
+                    "tooltip": "Align width and height down to this multiple, with a minimum of one multiple per side. Use 1 for no alignment.",
+                }),
+            },
+            "optional": {
+                "resize_mode": (["crop", "stretch", "pad"], {
+                    "default": "crop",
+                    "tooltip": "Crop from the center, stretch to fill, or fit the whole image and add black padding.",
+                }),
+            },
+        }
+
+    def resize(self, image, max_megapixels, multiple, resize_mode="crop"):
+        _, height, width, _ = image.shape
+        width_units = max(1, width // multiple)
+        height_units = max(1, height // multiple)
+
+        if max_megapixels:
+            max_pixels = int(Decimal(str(max_megapixels)) * self.PIXELS_PER_MEGAPIXEL)
+            unit_area = multiple * multiple
+            area_limit = max_pixels // unit_area
+            if area_limit < 1:
+                minimum_megapixels = Decimal(unit_area) / self.PIXELS_PER_MEGAPIXEL
+                raise ValueError(
+                    f"max_megapixels must be at least {minimum_megapixels:f} when multiple is {multiple}."
+                )
+
+            if width_units * height_units > area_limit:
+                # Fit the original aspect ratio to the budget and round down in grid units.
+                width_units = max(1, isqrt(area_limit * width // height))
+                height_units = max(1, isqrt(area_limit * height // width))
+                # Clamping a thin side to one unit can put the long side over budget.
+                if width_units >= height_units:
+                    width_units = min(width_units, area_limit // height_units)
+                else:
+                    height_units = min(height_units, area_limit // width_units)
+
+        target_width = width_units * multiple
+        target_height = height_units * multiple
+        if (target_width, target_height) == (width, height):
+            return image, width, height
+
+        pixels = image.movedim(-1, 1)
+        content_width, content_height = target_width, target_height
+        if resize_mode == "crop":
+            crop_width = min(width, max(1, round(height * target_width / target_height)))
+            crop_height = min(height, max(1, round(width * target_height / target_width)))
+            left = (width - crop_width) // 2
+            top = (height - crop_height) // 2
+            pixels = pixels[..., top:top + crop_height, left:left + crop_width]
+        elif resize_mode == "pad":
+            content_width = min(target_width, max(1, round(width * target_height / height)))
+            content_height = min(target_height, max(1, round(height * target_width / width)))
+
+        if pixels.shape[-2:] != (content_height, content_width):
+            # Antialiased interpolation needs float32 for half-precision inputs on CPU.
+            if pixels.dtype in (torch.float16, torch.bfloat16):
+                pixels = pixels.float()
+            pixels = torch.nn.functional.interpolate(
+                pixels,
+                size=(content_height, content_width),
+                mode="bilinear",
+                align_corners=False,
+                antialias=True,
+            )
+
+        pad_width = target_width - content_width
+        pad_height = target_height - content_height
+        if pad_width or pad_height:
+            left, top = pad_width // 2, pad_height // 2
+            pixels = torch.nn.functional.pad(pixels, (left, pad_width - left, top, pad_height - top))
+
+        return pixels.movedim(1, -1).to(dtype=image.dtype), target_width, target_height
+
 
 class SingleImageToVideo:
     @classmethod

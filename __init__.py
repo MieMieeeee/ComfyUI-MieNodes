@@ -33,7 +33,7 @@ from _mienodes_internal.services.llm import SetGeneralLLMServiceConnector, SetSi
     SetClaudeLLMServiceConnector, \
     SetSiliconFlowJevLLMServiceConnector, CallJevDecision, \
     CheckLLMServiceConnectivity, CallLLMService
-from _mienodes_internal.nodes.media import WavConcat, QwenTTSNode, SingleImageToVideo, AddNumberWatermarkForImage, AddTextWatermarkForImage
+from _mienodes_internal.nodes.media import WavConcat, QwenTTSNode, SingleImageToVideo, AddNumberWatermarkForImage, AddTextWatermarkForImage, ResizeImageByPixels
 from _mienodes_internal.services.tts import SetBailianTTSConnector
 from _mienodes_internal.nodes.loop import MieLoopStart, MieLoopResume, MieLoopBodyIn, MieLoopBodyOut, MieLoopEnd, MieLoopGetIndex, MieLoopIfCurrentIdx, MieLoopIfIsFirst, MieLoopIfIsLast, MieLoopParamGetInt, MieLoopParamGetFloat, \
     MieLoopParamGetString, MieLoopParamGetBool, MieLoopStateGetInt, MieLoopStateGetFloat, MieLoopStateGetString, \
@@ -155,6 +155,7 @@ NODE_CLASS_MAPPINGS = {
     add_suffix("SingleImageToVideo"): SingleImageToVideo,
     add_suffix("AddNumberWatermarkForImage"): AddNumberWatermarkForImage,
     add_suffix("AddTextWatermarkForImage"): AddTextWatermarkForImage,
+    add_suffix("ResizeImageByPixels"): ResizeImageByPixels,
     add_suffix("ClassicAspectRatio"): ClassicAspectRatio,
     add_suffix("AspectRatioFromSize"): AspectRatioFromSize,
     add_suffix("RoundToMultiple"): RoundToMultiple,
@@ -317,6 +318,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     add_suffix("SingleImageToVideo"): add_emoji("Single Image To Video"),
     add_suffix("AddNumberWatermarkForImage"): add_emoji("Add Number Watermark For Image"),
     add_suffix("AddTextWatermarkForImage"): add_emoji("Add Text Watermark For Image"),
+    add_suffix("ResizeImageByPixels"): add_emoji("Resize Image by Pixels"),
     add_suffix("ClassicAspectRatio"): add_emoji("Classic Aspect Ratio"),
     add_suffix("AspectRatioFromSize"): add_emoji("Aspect Ratio From Size"),
     add_suffix("RoundToMultiple"): add_emoji("Round To Multiple"),
