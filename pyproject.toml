@@ -8,11 +8,10 @@ dependencies = [
     # plan assembler, the prompt templates and the LLM connectors - is three
     # packages on PyPI, released on demand: a package that changed gets a
     # new version, the ones that did not keep theirs.
-    # prompt >= 0.2.1: the H3-Image dropdown is the task axis (t2i /
-    # edit); 0.2.0 still carries the two _guide modes.
+    # H3 storyboard authoring requires the synced prompts and grounding checks.
     "comfyui-mie-llm>=0.2.0",
-    "comfyui-mie-prompt>=0.2.1",
-    "comfyui-mie-craft>=0.2.0",
+    "comfyui-mie-prompt>=0.2.2",
+    "comfyui-mie-craft>=0.2.1",
     # The pack's own runtime dependencies, imported at module level.
     # ComfyUI supplies torch, numpy, pillow, opencv, torchaudio and
     # requests itself; these three are ours and were undeclared, so a
