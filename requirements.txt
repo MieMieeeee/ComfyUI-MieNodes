@@ -24,6 +24,8 @@ opencv-python
 aiohttp>=3.11.8
 
 # Optional features, imported lazily inside the functions that use them:
-# the model downloader and hand-dropped mp3 samples.
+# the model downloader, hand-dropped mp3 samples, and Arabic text in the
+# text watermark node.
 huggingface_hub
 soundfile
+khatt
