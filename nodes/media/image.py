@@ -447,6 +447,14 @@ class AddTextWatermarkForImage:
     def apply_watermark(self, images, text, font_size, position_x, position_y, color_r, color_g, color_b, outline, outline_width, align, opacity=1.0):
         from PIL import Image, ImageDraw, ImageFont
 
+        try:
+            # khatt draws Arabic joined and right to left, from an Arabic font
+            # when the chosen one has no Arabic letters. Other text is still
+            # drawn by Pillow exactly as before.
+            from khatt import pillow as text_engine
+        except ImportError:
+            text_engine = None
+
         if images is None or images.shape[0] == 0:
             raise ValueError("No images provided to watermark.")
 
@@ -492,7 +500,9 @@ class AddTextWatermarkForImage:
 
             # Measure text bounding box (supports multiline)
             lines = text.split("\n")
-            if len(lines) > 1:
+            if text_engine is not None:
+                bbox = text_engine.textbbox(draw, (0, 0), text, font=pil_font, align=align)
+            elif len(lines) > 1:
                 bbox = draw.multiline_textbbox((0, 0), text, font=pil_font)
             else:
                 bbox = draw.textbbox((0, 0), text, font=pil_font)
@@ -525,13 +535,19 @@ class AddTextWatermarkForImage:
                     for dy in range(-outline_width, outline_width + 1):
                         if dx == 0 and dy == 0:
                             continue
-                        if multiline:
+                        if text_engine is not None:
+                            text_engine.text(
+                                draw, (x + dx, y + dy), text, font=pil_font, fill=outline_color, align=align
+                            )
+                        elif multiline:
                             draw.multiline_text((x + dx, y + dy), text, **draw_kw)
                         else:
                             draw.text((x + dx, y + dy), text, **draw_kw)
 
             # Draw main text
-            if multiline:
+            if text_engine is not None:
+                text_engine.text(draw, (x, y), text, font=pil_font, fill=text_color, align=align)
+            elif multiline:
                 draw.multiline_text((x, y), text, font=pil_font, fill=text_color, align=align)
             else:
                 draw.text((x, y), text, font=pil_font, fill=text_color)
