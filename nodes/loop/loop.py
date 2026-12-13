@@ -3,7 +3,6 @@ import gc
 import json
 import math
 import os
-import tempfile
 import time
 import uuid
 from typing import Any
@@ -28,9 +27,9 @@ except Exception:
 # Capped-shard persistence: guarantees no single torch.save file exceeds
 # ~1.5 GiB (2^31-byte zip64 corruption guard for non-ASCII install paths).
 try:
-    from ...core import tensor_store as _tensor_store
+    from ...core import path_security, tensor_store as _tensor_store
 except Exception:
-    from core import tensor_store as _tensor_store
+    from core import path_security, tensor_store as _tensor_store
 
 try:
     from comfy_execution.graph_utils import GraphBuilder
@@ -466,9 +465,14 @@ def _cleanup_disk_cache_paths(paths):
     if not paths:
         return
     for raw_path in paths:
-        # File or .shards directory; missing paths and errors are swallowed
-        # (same contract as before, now dir-aware).
-        _tensor_store.remove_path(raw_path)
+        try:
+            safe = path_security.checked_path(raw_path, write=True)
+            if safe.suffix == ".shards":
+                _tensor_store.remove_old_shards(safe)
+            elif safe.suffix == ".pt" and safe.is_file():
+                safe.unlink()
+        except (OSError, ValueError, _tensor_store.CorruptShardError):
+            mie_log(f"Skipped cleanup of invalid or locked cache: {raw_path}")
 
 
 def _cleanup_disk_cache_items(items):
@@ -476,22 +480,16 @@ def _cleanup_disk_cache_items(items):
 
 
 def _get_default_offload_dir():
-    try:
-        import folder_paths  # type: ignore
-
-        base = folder_paths.get_temp_directory()
-    except Exception:
-        base = tempfile.gettempdir()
-    return str(Path(base) / "mie_loop_offload")
+    return str(path_security.checked_path("temp/mie_loop_offload", write=True, directory=True))
 
 
 def _resolve_offload_dir(ctx, offload_dir):
     raw = str(offload_dir or "").strip()
     if raw:
-        return str(Path(raw))
+        return str(path_security.checked_path(raw, write=True, directory=True))
     run_id = str(ctx.get("run_id", "norun")).strip() or "norun"
     safe_run = "".join([c if c.isalnum() or c in {"-", "_"} else "_" for c in run_id])
-    return str(Path(_get_default_offload_dir()) / safe_run)
+    return str(path_security.checked_path(Path(_get_default_offload_dir()) / safe_run, write=True, directory=True))
 
 
 def _offload_payload_to_disk(kind, ctx, ref, payload, offload_dir):
@@ -726,7 +724,7 @@ def _is_collector_class(base_class_type: str):
 
 _CACHE_WRITE_WHITELIST = {
     "SaveImageBatch",  # .pt IMAGE cache write (lossless, deterministic, side-effect)
-    "SaveAny",         # .pkl generic pickle write (e.g. SAM3_TRACK_DATA for SCAIL-2 material cache)
+    "SaveAny",         # structured value cache
 }
 
 
@@ -1373,6 +1371,8 @@ def _merge_images_for_ctx(loop_ctx, *, avoid_oom=True):
     if not raw_batches:
         return EMPTY_IMAGES, ""
     disk_paths = _collect_disk_paths(raw_batches)
+    for cached_path in disk_paths:
+        path_security.checked_path(cached_path, write=True)
     _log_finalize_merge_start("image", ctx, raw_batches, disk_paths)
 
     # Auto-derive the output path under the same offload dir the loop wrote
@@ -1380,7 +1380,7 @@ def _merge_images_for_ctx(loop_ctx, *, avoid_oom=True):
     # merge returns the ACTUAL artifact path: this merged.pt for small
     # results, or the sibling merged.shards/ directory when the merged tensor
     # exceeds the shard cap.
-    out_path = Path(_resolve_offload_dir(ctx, "")) / "merged.pt"
+    out_path = path_security.checked_path(Path(_resolve_offload_dir(ctx, "")) / "merged.pt", write=True)
 
     def validate(batch, idx, merged):
         if merged is None:
@@ -1419,7 +1419,7 @@ def _merge_images_for_ctx(loop_ctx, *, avoid_oom=True):
             for di in disk_items:
                 p = di.get("disk_path", "")
                 if p and "_inmem_" in os.path.basename(p):
-                    _tensor_store.remove_path(p)
+                    _cleanup_disk_cache_paths([p])
         # Best-effort load for the IMAGE output. If the final tensor is too big
         # for the system RAM, fall back to EMPTY_IMAGES and let the user
         # recover via LoadImageBatch|Mie on merged_path.
@@ -3069,7 +3069,7 @@ class MieLoopFinalizeAudio:
                 if is_disk:
                     # Plain .pt dict via load_tensor's file branch (audio never
                     # shards; load_tensor keeps torch.load semantics for files).
-                    loaded = _tensor_store.load_tensor(item["disk_path"])
+                    loaded = _tensor_store.load_tensor(path_security.checked_path(item["disk_path"], write=True))
                     if not isinstance(loaded, dict):
                         raise ValueError("disk cached audio is not an object")
                     current = loaded

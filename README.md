@@ -6,6 +6,15 @@
 
 ---
 
+## Upgrading to 1.6.0
+
+- `SaveAny`, `LoadAny` and `LoadOrCompute` use Safetensors with JSON metadata. Keep existing `.pkl` paths. Old pickle files count as misses. `LoadAny` returns its fallback or None. `LoadOrCompute` recomputes and replaces the cache. Supported values include primitives, lists, tuples, dictionaries, common numeric NumPy arrays and dense tensors. Tensors reload on CPU. Convert custom classes to supported values first.
+- General file operations, caption tools, image caches and Loop offloading use ComfyUI's `output` and `temp` for read/write access. `input` is read-only. Relative paths start at the ComfyUI base directory, with these prefixes mapped to the configured locations. Use real paths without links or junctions.
+- For external storage, create `mie_paths.json` in the ComfyUI base directory with e.g. `{"writable_dirs":["D:/MieCache"]}`. Only grant dedicated, existing subdirectories. Workflows can read, modify and delete files there.
+- `DeleteFiles` removes files and empty directories only. Wildcards work only in the filename inside a subdirectory of an allowed root. Preview with `mock` first. Caption tools match literal extensions.
+- Use a supported PyTorch release (at least 2.6 recommended). Image and audio caches accept standard torch.save ZIP files and MieNodes shards.
+
+
 ## Workflows
 
 Currently, the following services are supported:

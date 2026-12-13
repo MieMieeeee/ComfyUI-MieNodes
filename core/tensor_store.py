@@ -34,20 +34,19 @@ Loading validates ``format`` / ``version``, that every listed part exists with
 frame count, then reassembles into one pre-allocated tensor (peak RAM = final
 tensor + one part).
 
-All ``torch.load`` calls use ``weights_only=False``, matching the loop nodes'
-pre-existing behavior: these files are written by this plugin itself.
-
-Non-goals: non-tensor payloads (the audio dict stays a single small ``.pt`` via
-``torch.save``; a multi-hour waveform could in theory grow large — accepted),
-and pickle-based caches (``SaveAny|Mie``) are unchanged.
+Only standard tensor archives are loaded. Generic values use core.value_cache.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
+import stat
+import tempfile
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional, Union
@@ -85,6 +84,38 @@ def shard_dir_for(path: PathLike) -> Path:
     return Path(s + ".shards")
 
 
+def _load_pt(path: Path):
+    # Only accept the ZIP format written by torch.save. Older PyTorch versions
+    # can dispatch legacy or TorchScript archives outside the restricted loader.
+    with path.open("rb") as stream:
+        if stream.read(4) != b"PK\x03\x04":
+            raise CorruptShardError(f"Unsupported tensor archive: {path}")
+        with zipfile.ZipFile(stream) as archive:
+            if any(name.split("/")[-1] == "constants.pkl" for name in archive.namelist()):
+                raise CorruptShardError("TorchScript archives are not tensor caches")
+        stream.seek(0)
+        return torch.load(stream, map_location="cpu", weights_only=True)
+
+
+def _check_output(path: Path):
+    if path.is_dir() or path.is_symlink() or (path.is_file() and path.stat().st_nlink > 1):
+        raise ValueError(f"Invalid tensor output path: {path}")
+
+
+def remove_old_shards(path: Path):
+    """Only remove complete caches that contain exactly their declared parts."""
+    if not path.exists() and not path.is_symlink():
+        return
+    meta = _read_meta(path)
+    _, _, parts = _validate_meta(path, meta)
+    expected = {META_NAME, *(entry["file"] for entry in parts)}
+    if {p.name for p in path.iterdir()} != expected:
+        raise ValueError(f"Unexpected files in {path}, refusing cleanup")
+    for name in expected:
+        (path / name).unlink()
+    path.rmdir()
+
+
 def _parse_dtype(name: Any) -> torch.dtype:
     if not isinstance(name, str) or not name.startswith("torch."):
         raise CorruptShardError(f"bad dtype tag in meta: {name!r}")
@@ -96,7 +127,10 @@ def _parse_dtype(name: Any) -> torch.dtype:
 
 def _read_meta(shard_dir: Path) -> dict:
     meta_path = shard_dir / META_NAME
-    if not meta_path.is_file():
+    if (shard_dir.is_symlink()
+            or getattr(shard_dir.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or meta_path.is_symlink()
+            or not meta_path.is_file()):
         raise CorruptShardError(f"no {META_NAME} in {shard_dir} (incomplete write?)")
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -121,7 +155,7 @@ def _validate_meta(shard_dir: Path, meta: dict) -> tuple:
         raise CorruptShardError(f"no parts listed in {shard_dir}/{META_NAME}")
     dtype = _parse_dtype(meta.get("dtype"))
     total = 0
-    for entry in parts:
+    for index, entry in enumerate(parts):
         if not isinstance(entry, dict):
             raise CorruptShardError(f"bad part entry in {shard_dir}/{META_NAME}: {entry!r}")
         name = entry.get("file")
@@ -129,9 +163,19 @@ def _validate_meta(shard_dir: Path, meta: dict) -> tuple:
         frames = entry.get("frames")
         if not isinstance(name, str) or enc not in ("pt", "raw") or not isinstance(frames, int) or frames <= 0:
             raise CorruptShardError(f"bad part entry in {shard_dir}/{META_NAME}: {entry!r}")
-        part_path = shard_dir / name
+        suffix = "pt" if enc == "pt" else "bin"
+        expected = f"part_{index:05d}.{suffix}"
+        if name != expected:
+            raise CorruptShardError(f"Invalid shard filename: {name!r}")
+        part_path = shard_dir / expected
+        if part_path.is_symlink():
+            raise CorruptShardError(f"Linked shard: {part_path}")
         if not part_path.is_file() or part_path.stat().st_size <= 0:
             raise CorruptShardError(f"missing or empty part file: {part_path}")
+        size = part_path.stat().st_size
+        nbytes = frames * math.prod(shape[1:]) * dtype.itemsize
+        if (enc == "raw" and nbytes != size) or (enc == "pt" and nbytes > size):
+            raise CorruptShardError(f"Invalid part size: {part_path}")
         total += frames
     if total != shape[0]:
         raise CorruptShardError(
@@ -237,14 +281,12 @@ def _write_meta_atomic(shard_dir: Path, meta: dict) -> None:
 def iter_parts(path: PathLike) -> Iterator[torch.Tensor]:
     """Yield a persisted tensor's parts one at a time (streaming input).
 
-    Plain ``.pt`` files yield their single object (which may be any pickled
-    payload — callers type-check). Shard directories are validated first and
-    then yield each part; the full tensor is never materialized, so a sharded
-    merge input streams into the writer without a whole-batch reassembly.
+    Plain files yield a single tensor or audio dictionary.
+    Validated shards stream into the writer without whole-batch reassembly.
     """
     p = Path(path)
     if p.is_file():
-        yield torch.load(str(p), map_location="cpu", weights_only=False)
+        yield _load_pt(p)
         return
     if p.is_dir():
         meta = _read_meta(p)
@@ -255,9 +297,9 @@ def iter_parts(path: PathLike) -> Iterator[torch.Tensor]:
             if entry.get("encoding", "pt") == "raw":
                 yield _read_raw_part(p / entry["file"], dtype, part_shape)
             else:
-                part = torch.load(str(p / entry["file"]), map_location="cpu", weights_only=False)
-                if not isinstance(part, torch.Tensor):
-                    raise CorruptShardError(f"part {entry['file']} is not a torch.Tensor")
+                part = _load_pt(p / entry["file"])
+                if not isinstance(part, torch.Tensor) or part.dtype != dtype or tuple(part.shape) != part_shape:
+                    raise CorruptShardError(f"Invalid tensor part: {entry['file']}")
                 yield part
         return
     raise FileNotFoundError(str(p))
@@ -266,14 +308,13 @@ def iter_parts(path: PathLike) -> Iterator[torch.Tensor]:
 def load_tensor(path: PathLike) -> Any:
     """Load what :func:`save_tensor` wrote at/for ``path``.
 
-    - plain file -> ``torch.load(weights_only=False)`` (any payload, including
-      the audio dict — the tensor-only restriction applies to shard dirs only)
+    - plain file -> restricted tensor or audio dictionary load
     - shard directory -> validated reassembly into one tensor
     - anything else -> ``FileNotFoundError`` / :class:`CorruptShardError`
     """
     p = Path(path)
     if p.is_file():
-        return torch.load(str(p), map_location="cpu", weights_only=False)
+        return _load_pt(p)
     if p.is_dir():
         meta = _read_meta(p)
         dtype, shape, parts = _validate_meta(p, meta)
@@ -285,7 +326,7 @@ def load_tensor(path: PathLike) -> Any:
             if entry.get("encoding", "pt") == "raw":
                 part = _read_raw_part(p / entry["file"], dtype, part_shape)
             else:
-                part = torch.load(str(p / entry["file"]), map_location="cpu", weights_only=False)
+                part = _load_pt(p / entry["file"])
                 if not isinstance(part, torch.Tensor):
                     raise CorruptShardError(f"part {entry['file']} is not a torch.Tensor")
                 if part.dtype != dtype or tuple(part.shape) != part_shape:
@@ -325,11 +366,9 @@ class ShardPartWriter:
         self._frames = 0
         self._parts: list = []
         self._finished = False
-        stem = self.out_path.name
-        if stem.endswith(".pt"):
-            stem = stem[: -len(".pt")]
-        # Dot-prefixed so batch-discovery globs (image_*) never pick it up.
-        self._staging = self.out_path.parent / f".{stem}.staging"
+        _check_output(self.out_path)
+        self.out_path.parent.mkdir(parents=True, exist_ok=True)
+        self._staging = Path(tempfile.mkdtemp(prefix=".mie-", dir=self.out_path.parent))
 
     def _cap(self) -> int:
         return self._cap_override if self._cap_override is not None else SHARD_FILE_CAP_BYTES
@@ -424,18 +463,16 @@ class ShardPartWriter:
             total_bytes = self._frames * self._frame_bytes
             if total_bytes <= self._cap() and len(self._parts) == 1 and self._parts[0]["encoding"] == "pt":
                 # Small result: emit one plain .pt at exactly the caller's path.
-                part = torch.load(
-                    str(self._staging / self._parts[0]["file"]), map_location="cpu", weights_only=False
-                )
+                part = _load_pt(self._staging / self._parts[0]["file"])
                 torch.save(part, str(self.out_path))
                 remove_path(self._staging)
-                remove_path(shard_dir_for(self.out_path))  # stale alias from an older big save
+                remove_old_shards(shard_dir_for(self.out_path))
                 return str(self.out_path)
             # Big result: commit the shard directory. meta.json last = commit marker.
             _write_meta_atomic(self._staging, self._meta())
             target = shard_dir_for(self.out_path)
-            remove_path(target)
-            remove_path(self.out_path)  # stale single file from an older small save
+            remove_old_shards(target)
+            self.out_path.unlink(missing_ok=True)
             os.replace(str(self._staging), str(target))
             return str(target)
         except BaseException:
@@ -459,10 +496,11 @@ def save_tensor(obj: Any, path: PathLike) -> str:
     :func:`find_tensor_path` can never resurrect stale data.
     """
     p = Path(path)
+    _check_output(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     if not isinstance(obj, torch.Tensor):
         torch.save(obj, str(p))
-        remove_path(shard_dir_for(p))
+        remove_old_shards(shard_dir_for(p))
         return str(p)
     t = obj.detach()
     if t.device.type != "cpu":
@@ -471,7 +509,7 @@ def save_tensor(obj: Any, path: PathLike) -> str:
         t = t.contiguous()
     if t.ndim < 1 or t.shape[0] == 0 or t.nbytes <= SHARD_FILE_CAP_BYTES:
         torch.save(t, str(p))
-        remove_path(shard_dir_for(p))
+        remove_old_shards(shard_dir_for(p))
         return str(p)
     writer = ShardPartWriter(p)
     try:

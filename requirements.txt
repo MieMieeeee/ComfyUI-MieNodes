@@ -18,6 +18,7 @@ comfyui-mie-craft>=0.2.1
 # they are not listed here. What it does not supply is below.
 toml
 deepdiff
+safetensors>=0.5.3
 tqdm
 imagehash
 opencv-python

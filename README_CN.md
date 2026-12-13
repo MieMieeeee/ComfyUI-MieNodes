@@ -6,6 +6,15 @@
 
 ---
 
+## 1.6.0 升级说明
+
+- `SaveAny`、`LoadAny` 和 `LoadOrCompute` 使用 Safetensors 和 JSON 元数据。原有 `.pkl` 路径可继续使用。旧 pickle 文件不会被读取，`LoadAny` 返回 fallback 或 None，`LoadOrCompute` 会重新计算并覆盖旧缓存。支持基本类型、列表、元组、字典、常用数值 NumPy 数组和稠密张量。张量在 CPU 上恢复，自定义 Python 类需要先转成这些类型。
+- 通用文件操作、批量字幕工具、图像缓存和 Loop 落盘默认可读写 ComfyUI 的 `output` 和 `temp`，`input` 只读。相对路径以 ComfyUI 基目录为准，这三个前缀会映射到实际配置的目录。请使用真实路径，避免链接或目录联接。
+- 需要外部硬盘时，在 ComfyUI 基目录下创建 `mie_paths.json`，内容例如 `{"writable_dirs":["D:/MieCache"]}`。目录必须已存在。工作流可读写、删除这些目录内的文件，请只授权专用子目录。
+- `DeleteFiles` 只删除文件和空目录。通配符只能用于允许目录下一级或更深子目录中的文件名，建议先用 `mock` 预览。批量字幕工具的扩展名按字面匹配。
+- 建议升级到受支持的新版 PyTorch（至少 2.6）。图片和音频缓存只接受标准 torch.save ZIP 归档及本插件生成的分片。
+
+
 ## 工作流
 
 当前支持以下服务：

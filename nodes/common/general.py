@@ -1,3 +1,4 @@
+from pathlib import Path
 import os
 import json
 import datetime
@@ -21,9 +22,11 @@ except ImportError:
     from ...core.utils import mie_log, any_typ, compute_hash, convert_size
 
 try:
-    from _mienodes_internal.core import tensor_store
+    from _mienodes_internal.core import path_security, tensor_store, value_cache
 except ImportError:
-    from ...core import tensor_store
+    from ...core import path_security, tensor_store, value_cache
+
+checked_path = path_security.checked_path
 
 
 # Empty IMAGE batch used as a safe fallback when LoadImageBatch|Mie
@@ -313,7 +316,7 @@ class SaveAnythingAsFile(object):
         Returns:
         - A message indicating success or failure
         """
-        file_path = os.path.join(directory, f"{file_name}.{save_format}")
+        file_path = checked_path(Path(directory) / f"{file_name}.{save_format}", write=True)
         try:
             if save_format == "json":
                 try:
@@ -390,6 +393,8 @@ class CompareFiles(object):
         Returns:
         - A string describing the differences
         """
+        file1_path = checked_path(file1_path)
+        file2_path = checked_path(file2_path)
         try:
             if file_format == "json":
                 with open(file1_path, 'r') as f1, open(file2_path, 'r') as f2:
@@ -484,7 +489,7 @@ class GetFileInfo(object):
     CATEGORY = "🐑 MieNodes/🐑 Common"
 
     def execute(self, file_path, hash_algorithm):
-        file_path = os.path.join(folder_paths.base_path, file_path)
+        file_path = checked_path(file_path)
 
         file_info = {}
         try:
@@ -566,14 +571,14 @@ class GetDirectoryFilesInfo(object):
     CATEGORY = "🐑 MieNodes/🐑 Common"
 
     def execute(self, directory_path, hash_algorithm, pattern):
-        directory_path = os.path.join(folder_paths.base_path, directory_path)
+        directory_path = str(checked_path(directory_path, directory=True))
         pattern = "*" if not pattern else pattern
 
         directory_files_info = []
         try:
             for root, _, files in os.walk(directory_path):
                 for file in fnmatch.filter(files, pattern):
-                    file_path = os.path.join(root, file)
+                    file_path = str(checked_path(Path(root) / file))
                     file_info = {
                         'file_path': file_path,
                         'size': convert_size(os.path.getsize(file_path)),
@@ -626,11 +631,13 @@ class CopyFiles(object):
         - Log message.
         """
 
-        source_directory = os.path.join(folder_paths.base_path, source_directory)
-        destination_directory = os.path.join(folder_paths.base_path, destination_directory)
+        source_directory = checked_path(source_directory, write=delete_origin, directory=True)
+        destination_directory = checked_path(destination_directory, write=True, directory=True)
         pattern = "*" if not pattern else pattern
 
-        if not os.path.exists(destination_directory):
+        if source_directory == destination_directory or source_directory in destination_directory.parents:
+            raise ValueError("Choose a destination outside the source directory")
+        if not mock and not os.path.exists(destination_directory):
             os.makedirs(destination_directory, exist_ok=True)
 
         copied_count = 0
@@ -638,9 +645,9 @@ class CopyFiles(object):
         try:
             for root, _, files in os.walk(source_directory):
                 for file in fnmatch.filter(files, pattern):
-                    source_path = os.path.join(root, file)
+                    source_path = checked_path(Path(root) / file, write=delete_origin)
                     relative_path = os.path.relpath(root, source_directory)
-                    destination_path = os.path.join(destination_directory, relative_path, file)
+                    destination_path = checked_path(destination_directory / relative_path / file, write=True)
 
                     if not mock:
                         os.makedirs(os.path.dirname(destination_path), exist_ok=True)
@@ -684,7 +691,7 @@ class DeleteFiles(object):
 
     def delete_files(self, path, mock):
         """
-        Delete files or directories matching a pattern.
+        Delete files or empty directories. Only the final component may use wildcards.
 
         Parameters:
         - path (str): Path or pattern to match files or directories (e.g., "aa/cc/*.txt").
@@ -693,11 +700,19 @@ class DeleteFiles(object):
         Returns:
         - Log message.
         """
-        path = os.path.join(folder_paths.base_path, path)
+        target = Path(path)
+        if not target.name or "**" in target.name or glob.has_magic(str(target.parent)):
+            raise ValueError("Specify a file or a pattern in a single directory")
+        parent = checked_path(target.parent, write=True, directory=True)
         log_messages = []
 
         try:
-            matched_paths = glob.glob(path, recursive=True)
+            if glob.has_magic(target.name):
+                checked_path(parent, write=True)  # no bulk deletion at a root
+                candidates = parent.glob(target.name)
+            else:
+                candidates = [parent / target.name]
+            matched_paths = [checked_path(p, write=True) for p in candidates if p.exists()]
             if not matched_paths:
                 log_messages.append(
                     f"[MOCK] No matching files or directories for: {path}" if mock else f"No matching files or directories for: {path}")
@@ -710,10 +725,10 @@ class DeleteFiles(object):
                         log_messages.append(f"Deleted file: {matched_path}")
                 elif os.path.isdir(matched_path):
                     if mock:
-                        log_messages.append(f"[MOCK] Would delete directory and its contents: {matched_path}")
+                        log_messages.append(f"[MOCK] Would remove empty directory: {matched_path}")
                     else:
-                        shutil.rmtree(matched_path)
-                        log_messages.append(f"Deleted directory and its contents: {matched_path}")
+                        matched_path.rmdir()
+                        log_messages.append(f"Removed empty directory: {matched_path}")
         except Exception as e:
             log_messages.append(f"Failed to delete {path}: {e}")
 
@@ -793,7 +808,7 @@ class FileExists(object):
     persistence writes for oversized tensors) at the given path or at the
     sibling alias of a ``.pt`` path -- a crash-left partial shard directory
     counts as NOT existing, so a FileExists -> IfElse recompute gate still
-    fires. The path is taken as-is (absolute or relative to ComfyUI CWD); pair
+    fires. Paths are resolved against the configured ComfyUI roots. Pair
     this node with ``GetAbsolutePath|Mie`` to resolve a workflow-relative path
     first.
 
@@ -819,8 +834,11 @@ class FileExists(object):
         raw = str(file_path or "").strip()
         if not raw:
             return (False,)
-        found = tensor_store.find_tensor_path(raw)
+        path = checked_path(raw)
+        found = tensor_store.find_tensor_path(path)
         result = found is not None
+        if result and path.is_file() and path.suffix.lower() in (".pkl", ".pickle"):
+            result = value_cache.load(path) is not value_cache.MISS
         mie_log(f"FileExists|Mie: {raw} -> {result}" + (f" (via {found})" if found and found != raw else ""))
         return (result,)
 
@@ -863,7 +881,7 @@ class IfElse(object):
 class SaveImageBatch(object):
     """Persist a ComfyUI IMAGE batch (N,H,W,3 float32 in [0,1]) as a lossless .pt file.
 
-    The path is taken as-is (absolute or ComfyUI-CWD relative). Parent directories are created on demand. This is the cache write side used by the SCAIL-2 material-cache loop: the 81-frame SCAIL-2 material batch is the expensive part of the workflow, so we materialise it once and reload it on subsequent runs of the same source video.
+    The cache path must be under a writable root. Missing parents are created.
 
     .pt is preferred over .mp4 here because the data is exactly the ComfyUI IMAGE tensor (no encode/decode round-trip), the file path is deterministic (VHS auto-numbers by fps/counter), and the on-disk size stays close to N*H*W*3*4 bytes.
     """
@@ -894,7 +912,7 @@ class SaveImageBatch(object):
         # the old torch.save). Oversized batches write the sibling
         # `<stem>.shards/` directory instead so no serialized file ever
         # exceeds ~1.5 GiB; LoadImageBatch|Mie / FileExists|Mie resolve both.
-        actual = tensor_store.save_tensor(payload, raw)
+        actual = tensor_store.save_tensor(payload, checked_path(raw, write=True))
         try:
             if os.path.isfile(actual):
                 size = os.path.getsize(actual)
@@ -938,7 +956,7 @@ class LoadImageBatch(object):
         # directory (what SaveImageBatch|Mie writes for oversized batches);
         # incomplete shard directories count as a MISS so the fallback /
         # recompute path still fires.
-        found = tensor_store.find_tensor_path(raw) if raw else None
+        found = tensor_store.find_tensor_path(checked_path(raw)) if raw else None
         if found is not None:
             try:
                 if os.path.isfile(found):
@@ -956,14 +974,8 @@ class LoadImageBatch(object):
 
 
 class SaveAny(object):
-    """Persist any Python object via pickle to a deterministic file path.
-
-    Generic sibling of SaveImageBatch|Mie: instead of torch.save on a ComfyUI IMAGE
-    tensor, this uses plain pickle so callers can round-trip arbitrary data
-    (dicts, custom plugin outputs like SAM3_TRACK_DATA, lists, etc.) through
-    the same file-gate idiom. Use this when the value type does not match
-    SaveImageBatch's IMAGE contract -- e.g. the SAM3 drive/ref track dict that
-    feeds SCAIL2ColoredMask.
+    """Persist nested data, arrays and tensors in a data-only cache.
+    Legacy .pkl widget names remain valid. Custom classes are unsupported.
 
     Pair with LoadAny|Mie + FileExists|Mie + IfElse|Mie to build a cache gate
     identical in shape to the 351[0]/351[1] IMAGE cache (see v5 workflow).
@@ -988,15 +1000,11 @@ class SaveAny(object):
     CATEGORY = "🐑 MieNodes/🐑 Common"
 
     def execute(self, value, file_path):
-        import pickle
         raw = str(file_path or "").strip()
         if not raw:
             raise ValueError("SaveAny|Mie: file_path is empty")
-        parent = os.path.dirname(raw)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent, exist_ok=True)
-        with open(raw, "wb") as f:
-            pickle.dump(value, f)
+        raw = checked_path(raw, write=True)
+        value_cache.save(value, raw)
         try:
             size = os.path.getsize(raw)
         except OSError:
@@ -1006,7 +1014,7 @@ class SaveAny(object):
 
 
 class LoadAny(object):
-    """Inverse of SaveAny|Mie: unpickle any Python object from a file path.
+    """Load a data-only cache written by SaveAny|Mie.
 
     Mirrors LoadImageBatch|Mie's contract: when the file is missing or empty,
     fall back to the optional wildcard fallback input. When fallback is also
@@ -1037,16 +1045,10 @@ class LoadAny(object):
     CATEGORY = "🐑 MieNodes/🐑 Common"
 
     def execute(self, file_path, fallback=None):
-        import pickle
         raw = str(file_path or "").strip()
-        if raw and os.path.isfile(raw):
-            try:
-                size = os.path.getsize(raw)
-            except OSError:
-                size = -1
-            mie_log(f"LoadAny|Mie: cache HIT loaded {raw} ({size} bytes)")
-            with open(raw, "rb") as f:
-                return (pickle.load(f),)
+        cached = value_cache.load(checked_path(raw)) if raw else value_cache.MISS
+        if cached is not value_cache.MISS:
+            return (cached,)
         mie_log(f"LoadAny|Mie: cache MISS {raw} -> fallback")
         if fallback is not None:
             return (fallback,)
@@ -1082,10 +1084,7 @@ class LoadOrCompute(object):
       - Empty/whitespace ``cache_path`` raises (option B): there is no
         legitimate reason to wire this node without a cache key. Silent
         passthrough would mask wiring bugs.
-      - Serialisation mirrors SaveAny/LoadAny: pickle for arbitrary Python
-        objects (SAM3TrackData dicts, etc.). IMAGE batches should be cached
-        with SaveImageBatch/LoadImageBatch for the lossless .pt path; this
-        node is the general-purpose pickle variant.
+      - Only valid SaveAny caches are hits. Legacy caches trigger recomputation.
       - Single responsibility: it does NOT know what the upstream computes.
         It is a generic gate for any lazy input.
 
@@ -1121,39 +1120,24 @@ class LoadOrCompute(object):
         # Returning [] means "do not compute value" -> upstream node is skipped.
         # cache_path is already resolved here (it is a non-lazy input), so the
         # existence check is safe and deterministic.
-        raw = str(cache_path or "").strip()
-        if raw and os.path.isfile(raw):
+        raw = checked_path(cache_path, write=True)
+        if value_cache.load(raw) is not value_cache.MISS:
             mie_log(f"LoadOrCompute|Mie: 找到缓存 {raw} -> 跳过上游计算 (cache HIT, suppress upstream)")
             return []
         mie_log(f"LoadOrCompute|Mie: 没有缓存 {raw} -> 需要上游计算 (cache MISS, request upstream)")
         return ["value"]
 
     def execute(self, cache_path, value=None):
-        import pickle
-        raw = str(cache_path or "").strip()
-        if not raw:
-            # Option B: no cache key is a wiring error, never silent.
-            raise ValueError(
-                "LoadOrCompute|Mie: cache_path is empty -- a cache key is required"
-            )
-        if os.path.isfile(raw):
-            try:
-                size = os.path.getsize(raw)
-            except OSError:
-                size = -1
-            mie_log(f"LoadOrCompute|Mie: 找到缓存 已加载 {raw} ({size} bytes) (cache HIT loaded)")
-            with open(raw, "rb") as f:
-                return (pickle.load(f),)
+        raw = checked_path(cache_path, write=True)
+        cached = value_cache.load(raw)
+        if cached is not value_cache.MISS:
+            return (cached,)
         # MISS path: value is the freshly computed upstream output.
         if value is None:
             raise ValueError(
                 f"LoadOrCompute|Mie: 没有缓存但上游返回 None {raw} (cache MISS, upstream None)"
             )
-        parent = os.path.dirname(raw)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent, exist_ok=True)
-        with open(raw, "wb") as f:
-            pickle.dump(value, f)
+        value_cache.save(value, raw)
         try:
             size = os.path.getsize(raw)
         except OSError:

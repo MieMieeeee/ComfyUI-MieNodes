@@ -122,6 +122,19 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def loop_test_paths(request, monkeypatch):
+    """Stand in for ComfyUI's configured roots in standalone loop tests."""
+    if request.path.name.startswith("test_loop"):
+        import tempfile
+        base = request.getfixturevalue("tmp_path").resolve()
+        monkeypatch.setattr(tempfile, "tempdir", str(base))
+        roots = {"input": base / "input", "output": base / "output", "temp": base / "temp"}
+        monkeypatch.setattr(loop.path_security, "_roots", lambda: (
+            base.parent / "app", roots, [base]
+        ))
+
+
+@pytest.fixture(autouse=True)
 def reset_runtime_store():
     """Reset RUNTIME_STORE before and after each test."""
     store = loop.RUNTIME_STORE

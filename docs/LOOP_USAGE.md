@@ -145,7 +145,7 @@ MieLoop 使用 expand 图递归执行下一轮。为避免 ID 漂移：
   python scripts/manual_merge_offloaded_images.py       --offload-dir F:/ComfyUI_Mie_2026_V8.0_Base/ComfyUI/temp/mie_loop_offload/5e81e5f1a4b24e58a721371f       --out F:/ComfyUI_Mie_2026_V8.0_Base/ComfyUI/output/merged.pt
   # --dry-run 只列文件；--cleanup 成功合并后删原 batch。
   ```
-  脚本和节点走同一条单遍流式合并路径（逐 batch 流式写入分卷，失败也保留输入文件）；输出可被 `LoadImageBatch|Mie` 直接吃（小结果为 `merged.pt` 单文件，超 ~1.5 GiB 时为 `merged.shards/` 目录，两者都会被节点自动识别）。**注意：`LoadAny|Mie` 走 pickle，读不了这些文件，恢复请用 `LoadImageBatch|Mie`。**
+  脚本和节点走同一条单遍流式合并路径（逐 batch 流式写入分卷，失败也保留输入文件）；输出可被 `LoadImageBatch|Mie` 直接吃（小结果为 `merged.pt` 单文件，超 ~1.5 GiB 时为 `merged.shards/` 目录，两者都会被节点自动识别）。**注意：`LoadAny|Mie` 只读通用 Safetensors 缓存，读不了这些文件，恢复请用 `LoadImageBatch|Mie`。**
 - 救回后可自行删除该 `{run_id}` 目录释放空间。
 - 注意：若工作流内同一文件被多路 LoadVideo 引用（如 SCAIL 双视频路径不一致），collector 可能混入不属于本循环的段，需结合业务链判断要跳过的前若干文件——这是 workflow 层问题，Finalize 无法自动识别。
 

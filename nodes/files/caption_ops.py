@@ -3,15 +3,32 @@ import re
 import shutil
 import imagehash
 from datetime import datetime
-from glob import glob
+from pathlib import Path
 from PIL import Image
 
 try:
+    from _mienodes_internal.core.path_security import checked_path
     from _mienodes_internal.core.utils import mie_log, any_typ, is_image_file
 except ImportError:
+    from ...core.path_security import checked_path
     from ...core.utils import mie_log, any_typ, is_image_file
 
 MY_CATEGORY = "🐑 MieNodes/🐑 Caption Tools"
+
+
+def _batch_files(directory, extension="", *, write=True):
+    if any(c in extension for c in "/\\:*?[]"):
+        raise ValueError("Expected a literal file extension")
+    root = checked_path(directory, write=write, directory=True)
+    return [str(checked_path(p, write=write)) for p in root.iterdir()
+            if not p.name.startswith(".") and p.name.endswith(extension) and p.is_file()]
+
+
+def _output(directory, name):
+    if not name or Path(name).name != name:
+        raise ValueError("Expected a filename without directories")
+    return str(checked_path(Path(directory) / name, write=True))
+
 
 
 def get_current_time():
@@ -59,7 +76,7 @@ class BatchRenameFiles(object):
 
         updated_count = 0
 
-        files = glob(os.path.join(directory, f"*{file_extension}"))
+        files = _batch_files(directory, file_extension)
         files.sort()  # Ensure files are sorted alphabetically
 
         if not files:
@@ -73,7 +90,7 @@ class BatchRenameFiles(object):
         for index, file_path in enumerate(files, start=1):
             directory, old_name = os.path.split(file_path)
             new_name = f"{prefix}{str(index).zfill(num_digits)}{file_extension}"
-            new_path = os.path.join(directory, new_name)
+            new_path = _output(directory, new_name)
 
             try:
                 # 1. 重命名主文件
@@ -82,8 +99,8 @@ class BatchRenameFiles(object):
 
                 # 2. 重命名字幕文件 (只有在主文件重命名成功后才执行)
                 if file_extension != ".txt" and update_caption_as_well:
-                    old_caption_path = os.path.splitext(file_path)[0] + ".txt"
-                    new_caption_path = os.path.splitext(new_path)[0] + ".txt"
+                    old_caption_path = _output(directory, os.path.splitext(old_name)[0] + ".txt")
+                    new_caption_path = _output(directory, os.path.splitext(new_name)[0] + ".txt")
 
                     if os.path.exists(old_caption_path):
                         # 尝试重命名字幕文件
@@ -142,7 +159,7 @@ class BatchDeleteFiles(object):
         """
 
         deleted_count = 0
-        files = glob(os.path.join(directory, f"*{file_extension}"))
+        files = _batch_files(directory, file_extension)
 
         for file_path in files:
             file_name = os.path.basename(file_path)
@@ -201,7 +218,7 @@ class BatchEditTextFiles(object):
         - Log
         """
 
-        files = glob(os.path.join(directory, f"*{file_extension}"))
+        files = _batch_files(directory, file_extension)
 
         if not files:
             return 0, mie_log(f"No {file_extension} files found in {directory}.")
@@ -281,18 +298,18 @@ class BatchSyncImageCaptionFiles(object):
 
         images = set()
         caption_ext = ".txt"
-        for file_path in glob(os.path.join(directory, "*")):
+        for file_path in _batch_files(directory):
             if os.path.isdir(file_path):
                 continue
             if is_image_file(file_path):
                 images.add(file_path)
 
-        caption_files = set(glob(os.path.join(directory, f"*{caption_ext}")))
+        caption_files = set(_batch_files(directory, caption_ext))
 
         # Generate matching txt files and write caption
         created_count = 0
         for image_file in images:
-            caption_file = os.path.splitext(image_file)[0] + caption_ext
+            caption_file = str(checked_path(Path(image_file).with_suffix(caption_ext), write=True))
             if caption_file not in caption_files:
                 with open(caption_file, 'w', encoding='utf-8') as file:
                     file.write(caption_content)
@@ -356,7 +373,7 @@ class SummaryTextFiles(object):
         - Log message
         """
 
-        files = glob(os.path.join(directory, f"*{file_extension}"))
+        files = _batch_files(directory, file_extension, write=False)
 
         if not files:
             return f"No {file_extension} files found in {directory}.",
@@ -375,7 +392,7 @@ class SummaryTextFiles(object):
         summary_text = "\n".join(summary_content)
 
         if save_to_file:
-            summary_file_path = os.path.join(directory, summary_file_name)
+            summary_file_path = _output(directory, summary_file_name)
             with open(summary_file_path, 'w', encoding='utf-8') as summary_file:
                 summary_file.write(summary_text)
             current_time = get_current_time()
@@ -427,13 +444,14 @@ class BatchConvertImageFiles(object):
         """
 
         supported_formats = ["jpeg", "png", "bmp", "gif", "tiff", "webp"]
-        files = [f for f in glob(os.path.join(directory, "*")) if self.is_supported_image(f, supported_formats)]
+        directory = checked_path(directory, write=True, directory=True)
+        files = [f for f in _batch_files(directory) if self.is_supported_image(f, supported_formats)]
 
         if not files:
             return 0, mie_log(f"No supported image files found in {directory}.")
 
         if save_original:
-            backup_dir = os.path.join(directory, "backup")
+            backup_dir = checked_path(directory / "backup", write=True, directory=True)
             os.makedirs(backup_dir, exist_ok=True)
 
         converted_count = 0
@@ -447,7 +465,7 @@ class BatchConvertImageFiles(object):
                         continue  # Skip conversion if the image is already in the target format
 
                     base_name = os.path.splitext(file_path)[0]
-                    new_file_path = f"{base_name}.{target_format}"
+                    new_file_path = _output(directory, f"{os.path.basename(base_name)}.{target_format}")
                     img.convert("RGB").save(new_file_path, "JPEG" if target_format == "jpg" else target_format.upper())
                     converted_count += 1
             except Exception as e:
@@ -459,7 +477,7 @@ class BatchConvertImageFiles(object):
                 try:
                     if save_original:
                         # 移动原始文件
-                        shutil.move(file_path, os.path.join(backup_dir, os.path.basename(file_path)))
+                        shutil.move(file_path, _output(backup_dir, os.path.basename(file_path)))
                     else:
                         # 删除原始文件
                         os.remove(file_path)
@@ -519,8 +537,9 @@ class DedupImageFiles(object):
         hashfunc = imagehash.phash
         hashes = {}
 
-        for filename in os.listdir(directory):
-            filepath = os.path.join(directory, filename)
+        directory = checked_path(directory, write=True, directory=True)
+        for filepath in _batch_files(directory):
+            filename = os.path.basename(filepath)
             if not is_image_file(filepath):
                 continue
             try:
